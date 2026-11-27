@@ -1,6 +1,8 @@
 """SmolVLM 多模态加载、仅答案监督的批处理。依赖按需导入。"""
 from .interfaces import user_messages
 from .schema import parse_output
+from .training_safety import (inspect_backbone, exact_target_pattern, validate_adapter_config,
+                              audit_trainable_parameters)
 
 
 def load_backbone(model_path, device='cpu', revision=None, allow_download=False, processor_path=None):
@@ -21,21 +23,35 @@ def load_backbone(model_path, device='cpu', revision=None, allow_download=False,
 
 
 def configure_lora(model, config, adapter=None):
-    """训练与恢复使用同一 LoRA 配置，恢复时显式允许训练参数。"""
-    from peft import LoraConfig, PeftModel, get_peft_model
-    targets = [name for name, _ in model.named_modules()
-               if 'text_model' in name and name.endswith(('.q_proj', '.v_proj'))]
-    if not targets:
-        raise ValueError('no supported SmolVLM text attention targets found')
+    """先审计真实模型、冻结原参数，再精确注入语言模型 LoRA。"""
+    import json
+    from peft import LoraConfig, PeftConfig, PeftModel, get_peft_model
+    inventory = inspect_backbone(model)
+    targets = inventory['lora_targets']
+    print('Runtime named_modules:', json.dumps(inventory['module_names']))
+    print('Exact text_model LoRA targets:', json.dumps(targets))
+    if adapter:
+        saved_config = PeftConfig.from_pretrained(adapter, local_files_only=True)
+        validate_adapter_config(saved_config, inventory, config)
+    originals = list(model.parameters())
+    for parameter in originals:
+        parameter.requires_grad_(False)
+        parameter.grad = None
     if adapter:
         model = PeftModel.from_pretrained(model, adapter, is_trainable=True, local_files_only=True)
     else:
         model = get_peft_model(model, LoraConfig(
             r=config['lora_r'], lora_alpha=config['lora_alpha'], lora_dropout=config['lora_dropout'],
-            target_modules=targets, task_type='CAUSAL_LM', bias='none'))
+            target_modules=exact_target_pattern(targets), task_type='CAUSAL_LM', bias='none'))
+    remaining = {id(parameter) for parameter in model.parameters()}
+    if any(id(parameter) not in remaining or parameter.requires_grad for parameter in originals):
+        raise ValueError('original backbone parameters must remain present and frozen after LoRA injection')
     model.enable_input_require_grads()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
     model.config.use_cache = False
+    model._foodlens_backbone_inventory = inventory
+    audit = audit_trainable_parameters(model, targets, config['lora_r'])
+    print('Training scope audit:', json.dumps(audit, indent=2))
     return model, targets
 
 

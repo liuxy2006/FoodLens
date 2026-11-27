@@ -93,6 +93,20 @@ class KagglePathTests(unittest.TestCase):
 
 
 class CudaProbeTests(unittest.TestCase):
+    def test_t4_report_and_other_gpu_rejection(self):
+        tensor = MagicMock()
+        tensor.__matmul__.return_value.__getitem__.return_value.item.return_value = 2.0
+        cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 2,
+                               get_device_capability=lambda index: (7, 5),
+                               get_device_properties=Mock(return_value=SimpleNamespace(name='Tesla T4', total_memory=16)))
+        fake = SimpleNamespace(__version__='test', version=SimpleNamespace(cuda='test'),
+                               cuda=cuda, float32=object(), ones=Mock(return_value=tensor))
+        with patch.dict(sys.modules, {'torch': fake}):
+            self.assertEqual(probe_cuda()['gpu'], 'Tesla T4')
+            cuda.get_device_properties.return_value.name = 'NVIDIA P100'
+            with self.assertRaisesRegex(RuntimeError, 'expected NVIDIA T4'):
+                probe_cuda()
+
     def test_unavailable_cuda_stops_before_tensor_allocation(self):
         fake = SimpleNamespace(__version__='test', version=SimpleNamespace(cuda='test'),
                                cuda=SimpleNamespace(is_available=lambda: False), ones=Mock())
@@ -168,6 +182,7 @@ class KaggleNotebookTests(unittest.TestCase):
             exec(self.cells['kaggle-paths'], namespace)
             root = namespace['RUN_ROOT']
             self.assertTrue(root.is_relative_to(kaggle / 'working'))
+            self.assertEqual(namespace['DATA_ROOT'], kaggle / 'working/foodlens_data')
             self.assertTrue(namespace['MODEL_DIR'].is_relative_to(kaggle / 'temp'))
             probe = namespace['DIAGNOSTICS']
             (probe / 'zero_shot').mkdir(parents=True)
@@ -183,7 +198,7 @@ class KaggleNotebookTests(unittest.TestCase):
                 self.assertIn(f'{root.name}/probe/zero_shot/A.json', archive.namelist())
 
     def test_no_adapter_is_independent_and_uses_shared_module(self):
-        namespace = dict(GPU_READY=True, MODEL_READY=True, EXISTING_STAGE25_DIR='',
+        namespace = dict(GPU_READY=True, DATA_READY=True, MODEL_READY=True, EXISTING_STAGE25_DIR='ignored-old-adapter',
                          DIAGNOSTICS=Mock(), MODEL_DIR=Path('base'), REVISION='b' * 40,
                          DATA_ROOT=Path('data'), run_module=Mock())
         namespace['DIAGNOSTICS'].exists.return_value = False
@@ -192,6 +207,33 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(module, 'task2_diet_record.prompt_diagnostics')
         self.assertNotIn('--existing-stage25-dir', args)
         self.assertIn(512, args)
+
+    def test_data_cell_uses_shared_preparation_and_failure_invalidates_readiness(self):
+        namespace = dict(GPU_READY=True, DATA_READY=True, MODEL_READY=True,
+                         INPUT_ROOT=Path('input'), DATASET_SOURCE=Path('input/foodlens-dataset'),
+                         DATA_ROOT=Path('working/foodlens_data'), RUN_ROOT=Path('working/run'),
+                         ARCHIVE_CACHE=Path('working/foodlens_archives'), json=json)
+        with patch('task2_diet_record.kaggle_setup.prepare_kaggle_data', side_effect=ValueError('bad image')):
+            with self.assertRaisesRegex(ValueError, 'bad image'):
+                exec(self.cells['kaggle-data'], namespace)
+        self.assertFalse(namespace['DATA_READY'])
+        self.assertFalse(namespace['MODEL_READY'])
+        with self.assertRaisesRegex(RuntimeError, '预检'):
+            exec(self.cells['kaggle-run'], namespace)
+        with patch('task2_diet_record.kaggle_setup.prepare_kaggle_data', return_value={'validation_passed': True}) as prepare, patch('builtins.print'):
+            exec(self.cells['kaggle-data'], namespace)
+        self.assertTrue(namespace['DATA_READY'])
+        self.assertFalse(namespace['MODEL_READY'])
+        prepare.assert_called_once_with(namespace['INPUT_ROOT'], namespace['DATASET_SOURCE'], namespace['DATA_ROOT'],
+                                        report_path=namespace['RUN_ROOT'] / 'data_preparation.json', cache_dir=namespace['ARCHIVE_CACHE'])
+
+    def test_notebook_pins_model_and_has_exact_diagnostic_scope(self):
+        code = '\n'.join(self.cells.values())
+        self.assertIn('7e3e67edbbed1bf9888184d9df282b700a323964', code)
+        for forbidden in ('configure_lora', 'optimizer', '.backward(', '--existing-stage25-dir', 'stage25_for_kaggle'):
+            self.assertNotIn(forbidden, code)
+        self.assertIn('task2_diet_record.colab_dependencies', code)
+        self.assertNotIn('pip install torch', code)
 
 
 if __name__ == '__main__':

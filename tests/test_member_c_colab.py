@@ -100,31 +100,18 @@ class CheckpointTests(unittest.TestCase):
 
 class LoRARoutingTests(unittest.TestCase):
     def test_only_text_attention_and_trainable_resume(self):
-        class Model:
-            config = types.SimpleNamespace(use_cache=True)
-            def named_modules(self):
-                return [(name, object()) for name in ['model.text_model.layer.q_proj',
-                        'model.text_model.layer.v_proj', 'model.vision_model.layer.q_proj']]
-            def enable_input_require_grads(self):
-                self.input_grad_enabled = True
-            def gradient_checkpointing_enable(self, **kwargs):
-                self.checkpointing = kwargs
-        calls = {}
-        def load(model, path, **kwargs):
-            calls.update(kwargs)
-            return model
-        stub = types.SimpleNamespace(LoraConfig=lambda **kwargs: kwargs,
-               PeftModel=types.SimpleNamespace(from_pretrained=load),
-               get_peft_model=lambda model, config: model)
+        from tests.test_training_safety import ModelStub, peft_stub
+        from task2_diet_record.training_safety import inspect_backbone
+        stub = peft_stub(inspect_backbone(ModelStub())['lora_targets'])
         config = {'lora_r': 8, 'lora_alpha': 16, 'lora_dropout': 0.05}
         with patch.dict(sys.modules, {'peft': stub}):
-            model, targets = configure_lora(Model(), config)
+            model, targets = configure_lora(ModelStub(), config)
             self.assertEqual(len(targets), 2)
             self.assertTrue(model.input_grad_enabled)
             self.assertFalse(model.config.use_cache)
-            configure_lora(Model(), config, 'checkpoint')
-            self.assertTrue(calls['is_trainable'])
-            self.assertTrue(calls['local_files_only'])
+            configure_lora(ModelStub(), config, 'checkpoint')
+            self.assertTrue(stub.PeftModel.from_pretrained.call_args.kwargs['is_trainable'])
+            self.assertTrue(stub.PeftModel.from_pretrained.call_args.kwargs['local_files_only'])
 
     def test_processor_from_adapter_and_offline_default(self):
         calls = {}

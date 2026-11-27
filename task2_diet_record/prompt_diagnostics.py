@@ -96,11 +96,14 @@ def main():
     from .vlm import load_backbone
     torch.manual_seed(42); torch.cuda.manual_seed_all(42)
     model, processor = load_backbone(args.model_path, 'cuda', args.revision)
+    from .training_safety import inspect_backbone
     train = read_annotations(root / 'raw/annotations/train.jsonl')[:16]
     val = read_annotations(root / 'raw/annotations/val.jsonl')[:2]
     if len(train) != 16 or len(val) != 2 or any(r['split'] != 'train' for r in train) or any(r['split'] != 'val' for r in val):
         raise ValueError('requires 16 train audit samples and 2 val generation samples; never reads test')
     output.mkdir(parents=True, exist_ok=False)
+    # 只记录真实模型结构，不注入 adapter、不反向传播、不创建优化器。
+    (output / 'model_structure.json').write_text(json.dumps(inspect_backbone(model), indent=2), encoding='utf-8')
     template = getattr(processor, 'chat_template', None) or processor.tokenizer.chat_template
     import importlib.metadata
     (output / 'run.json').write_text(json.dumps({'model_revision': args.revision, 'code_commit':

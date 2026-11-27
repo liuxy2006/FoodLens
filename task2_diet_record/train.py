@@ -10,6 +10,7 @@ from .checkpoint import (file_sha256, inspect_checkpoint, validate_resume_signat
                          save_checkpoint, restore_training_state)
 from .interfaces import PROMPT
 from .monitoring import monitor_step, validation_loss
+from .training_safety import build_safe_optimizer, verify_backward_scope, verify_optimizer
 
 
 def validate_experiment(config, train_limit, max_steps):
@@ -121,9 +122,10 @@ def main():
     val_subset = Subset(val, range(min(args.val_limit, len(val)))) if args.val_limit else val
     val_loader = DataLoader(val_subset, batch_size=config['batch_size'], collate_fn=collate, num_workers=0,
                             generator=torch.Generator().manual_seed(config['seed']))
-    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=config['learning_rate'])
+    optimizer, training_scope = build_safe_optimizer(model, targets, config)
     if saved:
         restore_training_state(args.resume, optimizer)
+        verify_optimizer(model, optimizer, training_scope)
     output.mkdir(parents=True)
     def write_checkpoint(path, metadata):
         started = time.perf_counter()
@@ -138,9 +140,8 @@ def main():
     run = {'config': config, 'arguments': vars(args), 'versions': versions,
            'resolved_model_revision': getattr(model.config, '_commit_hash', None),
            'train_records': len(train), 'val_records': len(val_subset), 'signature': signature,
-           'model_parameters': sum(p.numel() for p in model.parameters()),
-           'trainable_parameters': sum(p.numel() for p in model.parameters() if p.requires_grad),
-           'frozen_parameters': sum(p.numel() for p in model.parameters() if not p.requires_grad),
+           'model_parameters': training_scope['total_parameters'],
+           **training_scope, 'backbone_inventory': model._foodlens_backbone_inventory,
            'lora_targets': targets}
     run['prompt'] = PROMPT
     run['chat_template'] = getattr(processor, 'chat_template', None) or getattr(processor.tokenizer, 'chat_template', None)
@@ -208,6 +209,7 @@ def main():
             group_start = (batch_index // accumulation) * accumulation
             group_size = min(accumulation, len(loader) - group_start)
             (loss / group_size).backward()
+            backward_check = verify_backward_scope(model, targets, training_scope, config['lora_r'])
             train_loss += loss.item(); batches += 1
             group_losses.append(loss.item())
             if (batch_index + 1) % accumulation == 0 or batch_index + 1 == len(loader):
@@ -215,9 +217,11 @@ def main():
                 nonzero_gradient = any(p.grad is not None and bool((p.grad != 0).any()) for p in parameters.values())
                 if not gradient_finite or not nonzero_gradient:
                     raise FloatingPointError('nonfinite or all-zero LoRA gradients')
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                verify_optimizer(model, optimizer, training_scope)
+                torch.nn.utils.clip_grad_norm_(list(parameters.values()), 1.0)
                 optimizer.step(); optimizer.zero_grad(); step += 1
                 diagnostics = verify_update(parameters, before) if args.verify_update else {}
+                diagnostics.update(backward_check)
                 if args.device == 'cuda':
                     torch.cuda.synchronize()
                 diagnostics.update(step=step, loss=sum(group_losses) / len(group_losses),

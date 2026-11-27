@@ -1,6 +1,6 @@
 """只读标注与图片，数据根目录默认为 data。"""
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from .schema import validate_record, parse_output
 
 
@@ -21,10 +21,16 @@ def read_annotations(path):
 
 
 def image_path(root, relative):
-    """禁止路径逃逸，严格按 data/images/... 解析。"""
+    """禁止路径逃逸；仅 images 根允许链接到只读数据源，内部仍不得逃逸。"""
     root = Path(root).resolve()
+    reference = PurePosixPath(relative)
+    if reference.is_absolute() or '..' in reference.parts or '\\' in relative or ':' in relative:
+        raise ValueError(f'image outside data root: {relative}')
     path = (root / relative).resolve()
-    if not path.is_relative_to(root):
+    boundary = root
+    if reference.parts and reference.parts[0] == 'images' and (root / 'images').is_symlink():
+        boundary = (root / 'images').resolve()
+    if not path.is_relative_to(boundary):
         raise ValueError(f'image outside data root: {relative}')
     return path
 
