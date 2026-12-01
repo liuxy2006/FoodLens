@@ -27,3 +27,8 @@
 - 成员 A：数据处理、任务一模型 A
 - 成员 B：任务一模型 B、LLM-as-Judge
 - 成员 C：任务二、单图像营养估计
+
+## 成员A模块
+
+Food-500 Cap数据接口、ResNet-50 + GRU模型、训练和推理说明见
+[`task1_caption/README.md`](task1_caption/README.md)。数据集保存在仓库外，不提交到Git。

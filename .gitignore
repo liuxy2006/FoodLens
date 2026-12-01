@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.pyd
 .pytest_cache/
+.pytest_tmp/
 .mypy_cache/
 
 # Virtual environments
@@ -22,9 +23,11 @@ env/
 .env.*
 !.env.example
 
-# Datasets
-data/*
-!data/README.md
+# Datasets (keep source code in data/, ignore only local dataset artifacts)
+data/raw/
+data/processed/
+data/datasets/
+datasets/
 
 # Model weights
 checkpoints/
