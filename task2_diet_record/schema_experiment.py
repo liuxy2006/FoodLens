@@ -87,7 +87,8 @@ def main():
                '--train-limit', '16', '--val-limit', '4', '--generate-train', '16', '--generate-val', '4',
                '--eval-every', '25', '--checkpoint-every', '25', '--max-steps', str(args.stage),
                '--verify-update', '--output', args.output]
-    command += ['--resume', args.resume] if args.resume else ['--evaluate-start']
+    if args.resume:
+        command += ['--resume', args.resume]
     subprocess.run(command, check=True)
     report = json.loads((Path(args.output) / 'monitor' / f'step-{args.stage:06d}.json').read_text(encoding='utf-8'))
     rate = report['train']['metrics']['schema_valid_rate']

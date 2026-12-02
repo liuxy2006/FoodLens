@@ -11,5 +11,5 @@
   "lora_alpha": 16,
   "lora_dropout": 0.05,
   "max_length": 4096,
-  "max_new_tokens": 1024
+  "max_new_tokens": 512
 }
