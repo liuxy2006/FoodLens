@@ -1,0 +1,46 @@
+# FOOD500CAP_ROOT points to the downloaded Parquet directory. Run
+# data.prepare_food500cap first; training reads its prepared/ subdirectory.
+# PowerShell: $env:FOOD500CAP_ROOT = "D:\datasets\Food-500-Cap"
+# Linux/AutoDL: export FOOD500CAP_ROOT=/root/autodl-tmp/datasets/Food-500-Cap
+data:
+  image_root: ${FOOD500CAP_ROOT}/prepared/images
+  train_annotations: ${FOOD500CAP_ROOT}/prepared/annotations/train.jsonl
+  val_annotations: ${FOOD500CAP_ROOT}/prepared/annotations/val.jsonl
+  test_annotations: ${FOOD500CAP_ROOT}/prepared/annotations/test.jsonl
+  image_field: null
+  caption_field: null
+  id_field: null
+  image_size: 224
+
+text:
+  tokenizer_mode: auto
+  lowercase: true
+  min_frequency: 2
+  max_vocab_size: null
+  # Includes <bos>/<eos>; 48 covers about 99.5% of the actual captions.
+  max_length: 48
+  vocabulary_path: outputs/model_a/vocab.json
+
+model:
+  pretrained_encoder: true
+  embedding_dim: 256
+  hidden_dim: 512
+  dropout: 0.5
+
+training:
+  seed: 2026
+  deterministic: true
+  device: auto
+  batch_size: 32
+  num_workers: 4
+  epochs: 20
+  unfreeze_layer4_epoch: 5
+  decoder_learning_rate: 0.0005
+  encoder_learning_rate: 0.00001
+  weight_decay: 0.0001
+  grad_clip: 5.0
+  scheduler_factor: 0.5
+  scheduler_patience: 2
+  early_stopping_patience: 5
+  output_dir: outputs/model_a
+  resume: null
