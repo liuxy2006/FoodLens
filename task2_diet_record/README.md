@@ -1,7 +1,9 @@
 # 成员 C：第一阶段
 
+> **当前 v1 运行入口：** 使用原始 `data/raw/annotations.zip`。数据预检及 fresh LoRA 运行顺序见 [v1 GPU 说明](../kaggle/V1_GPU_RUN.md)。下文保留历史方案。
+
 > **2026-10-29 第二阶段更新：训练已迁移到 Google Colab NVIDIA GPU。**
-> 优先使用 [Colab 运行说明](../colab/README.md) 和 `colab/member_c_train.ipynb`。
+> 当前使用 [本地修复说明与离线 Kaggle 入口](../kaggle/MEMBER_C_REPAIR.md)。Colab 历史入口在 `archive/colab_legacy/`，共享 Python 模块保留原导入路径。
 > 下方本地 CPU/XPU 训练准备段是第一阶段历史方案，不再作为当前执行步骤；本地仅运行无需 GPU 的测试。
 > 当前新增了可恢复断点与保存重载检查，但真实 GPU 结果须在 Colab 执行后报告。
 
@@ -71,7 +73,7 @@ JSON 解析率、Schema 合法率的分母都是全部应预测样本。
 `all_samples_with_failure_policy` 使用全部样本，明确写出空原料和全零营养的失败处理规则。
 保留第一阶段字段作为兼容别名；没有合法预测时，有效子集指标为 null。
 按匹配原料计算的重量 MAE/MSE 仅为附加诊断，会遗漏未匹配原料，不能替代教师规定的指标。
-严格拒绝重复 JSON key、NaN/Infinity、负数、额外字段和非 JSON 解释文本；允许完整 JSON 的单个 Markdown 围栏。
+严格拒绝重复 JSON key、NaN/Infinity、负数、额外字段、非 JSON 解释文本及 Markdown 围栏。
 
 预测文件每行 `{"dish_id":"...","prediction":"模型原始文本"}`；推理失败 prediction 为 null 并记录 error。
 评价按标注对齐，缺少的预测算失败，多余或重复 dish_id 报错。

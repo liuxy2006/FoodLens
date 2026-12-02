@@ -35,7 +35,7 @@ def schema_audit(records):
     return {'total': len(records), 'valid': len(records) - len(failures), 'failures': failures}
 
 
-def audit_dataset(data_root='data'):
+def audit_dataset(data_root='data', *, progress=None):
     root = Path(data_root)
     report = {'splits': {}, 'cross_split_overlap': {}}
     id_owners, path_owners, byte_owners, pixel_owners = (defaultdict(list) for _ in range(4))
@@ -48,6 +48,8 @@ def audit_dataset(data_root='data'):
         missing, broken, issues, mass_mismatch = [], [], [], []
         loaded = 0
         for i, row in enumerate(records):
+            if progress and i % 100 == 0:
+                progress(f'{split}: auditing image {i + 1}/{len(records)}')
             dish_id, relative = row.get('dish_id'), row.get('image')
             ids[dish_id] += 1; paths[relative] += 1
             id_owners[dish_id].append([split, dish_id])
@@ -99,7 +101,8 @@ def audit_dataset(data_root='data'):
     report['duplicate_image_content'] = [values for values in byte_owners.values() if len(values) > 1]
     disk_images = {p.resolve() for p in (root / 'images').rglob('*') if p.is_file()}
     report['image_files_on_disk'] = len(disk_images)
-    report['unreferenced_image_files'] = [str(p.relative_to(root.resolve())) for p in sorted(disk_images - referenced)]
+    report['unreferenced_image_files'] = [str(Path('images') / p.relative_to((root / 'images').resolve()))
+                                          for p in sorted(disk_images - referenced)]
     return report
 
 

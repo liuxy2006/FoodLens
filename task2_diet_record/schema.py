@@ -43,15 +43,10 @@ def _unique_object(pairs):
 
 
 def parse_output(text):
-    """严格解析完整 JSON 或单个 Markdown JSON 围栏；不猜测、不补全答案。"""
+    """只解析完整 JSON；Markdown、解释、重复键均为失败，不修补预测。"""
     if not isinstance(text, str):
         raise ValueError('prediction must be a string')
     text = text.strip()
-    if text.startswith('```'):
-        lines = text.splitlines()
-        if len(lines) < 3 or lines[0].lower() not in ('```', '```json') or lines[-1] != '```':
-            raise ValueError('invalid JSON fence')
-        text = '\n'.join(lines[1:-1])
     return json.loads(text, object_pairs_hook=_unique_object,
                       parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f'invalid number: {value}')))
 

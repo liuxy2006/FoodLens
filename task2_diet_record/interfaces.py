@@ -1,4 +1,5 @@
 """所有真实模型只接收图片，不接收 dish_id 或真值。"""
+import json
 from typing import Protocol, Callable
 from pathlib import Path
 from .data import load_image
@@ -31,6 +32,16 @@ class CaptionDietAdapter:
         return self.extractor(self.caption_model.caption(Path(image)))
 
 
+def with_caption(prompt, caption):
+    """把成员 A 的描述作为可选观察，原图仍是模型输入。"""
+    if not caption or not caption.strip():
+        return prompt
+    quoted = json.dumps(caption, ensure_ascii=False).replace('<', r'\u003c')
+    return (prompt + '\nAn automatic image caption is provided as an uncertain visual hint. '
+            'Inspect the original image, ignore the hint if it conflicts with the image, '
+            'and estimate all ingredients and nutrition yourself. Caption: ' + quoted)
+
+
 def user_messages(prompt=PROMPT):
     return [{'role': 'user', 'content': [{'type': 'image'}, {'type': 'text', 'text': prompt}]}]
 
@@ -42,11 +53,12 @@ def image_prompt_inputs(processor, image, prompt=PROMPT):
 
 
 class TransformersDietModel:
-    def __init__(self, model, processor, max_new_tokens=1024, prompt=PROMPT, capture_trace=False):
+    def __init__(self, model, processor, max_new_tokens=1024, prompt=PROMPT, capture_trace=True):
         self.model, self.processor = model, processor
         self.max_new_tokens = max_new_tokens
         self.prompt, self.capture_trace = prompt, capture_trace
         self.last_trace = None
+        self.last_generation = {}
 
     @classmethod
     def from_pretrained(cls, model_path, adapter=None, device='cpu', revision=None):
@@ -57,25 +69,28 @@ class TransformersDietModel:
             model = PeftModel.from_pretrained(model, adapter, local_files_only=True)
         return cls(model, processor)
 
-    def predict(self, image):
+    def predict(self, image, *, caption=None):
         import torch
         from .generation_trace import check_generation_boundary, trace_generation, eos_ids
         self.last_trace = None
         self.last_generation = {}
         rgb = load_image(image)
         try:
-            rendered, inputs = image_prompt_inputs(self.processor, rgb, self.prompt)
+            prompt = with_caption(self.prompt, caption)
+            rendered, inputs = image_prompt_inputs(self.processor, rgb, prompt)
             inputs = inputs.to(self.model.device)
             self.model.eval()
             with torch.no_grad():
                 generated = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens,
-                                                do_sample=False, use_cache=True)
+                                                do_sample=False, num_beams=1, use_cache=True)
             generated = getattr(generated, 'sequences', generated)
             input_ids, output_ids = inputs['input_ids'][0].tolist(), generated[0].tolist()
             if self.capture_trace:
                 self.last_trace = trace_generation(self.processor.tokenizer, input_ids, output_ids,
-                                                   rendered, self.prompt, eos_ids(self.model))
+                                                   rendered, prompt, eos_ids(self.model))
                 self.last_trace['pixel_values_shape'] = list(inputs['pixel_values'].shape)
+                self.last_trace['generation_overrides'] = {'max_new_tokens': self.max_new_tokens,
+                    'do_sample': False, 'num_beams': 1, 'use_cache': True}
                 generation_config = getattr(self.model, 'generation_config', None)
                 self.last_trace['generation_config'] = {key: getattr(generation_config, key, None)
                     for key in ('eos_token_id', 'bos_token_id', 'pad_token_id', 'num_beams', 'return_dict_in_generate')}
@@ -88,6 +103,9 @@ class TransformersDietModel:
         finally:
             rgb.close()
         count = generated.shape[1] - inputs['input_ids'].shape[1]
+        ended = bool(output_ids and output_ids[-1] in eos_ids(self.model))
         self.last_generation = {'generated_tokens': count, 'reached_token_limit': count >= self.max_new_tokens,
-                                'input_tokens': len(input_ids), 'input_prefix_matches': True}
+                                'input_tokens': len(input_ids), 'input_prefix_matches': True,
+                                'ended_with_eos': ended, 'max_new_tokens': self.max_new_tokens,
+                                'do_sample': False, 'num_beams': 1}
         return self.processor.batch_decode(generated[:, inputs['input_ids'].shape[1]:], skip_special_tokens=True)[0]

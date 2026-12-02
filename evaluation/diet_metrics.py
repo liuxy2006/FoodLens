@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import unicodedata
+from collections import Counter
 from task2_diet_record.schema import NUMERIC_FIELDS, parse_output, validate_record
 from task2_diet_record.data import read_annotations
 
@@ -47,23 +48,34 @@ def evaluate_predictions(predictions, targets):
     valid_macro = macro.copy()
     weight_errors = []
     failures = []
+    sample_results = []
     for index, (text, target) in enumerate(zip(predictions, targets)):
         errors = validate_record(target)
         if errors:
             raise ValueError(f'invalid ground truth {index}: {errors}')
         prediction = None
         is_valid = False
+        stage = 'json_parse'
         try:
             prediction = parse_output(text)
             parsed += 1
+            stage = 'schema'
             errors = validate_record(prediction)
             if errors:
                 raise ValueError('; '.join(errors))
             valid += 1
             is_valid = True
         except (ValueError, TypeError) as exc:
-            failures.append({'index': index, 'error': str(exc)})
-            prediction = {'items': [], **dict.fromkeys(NUMERIC_FIELDS, 0.0)}
+            failures.append({'index': index, 'stage': stage, 'error': str(exc)})
+            sample_results.append({'index': index, 'status': 'invalid', 'prediction': None,
+                                   'raw_text': text, 'failure_stage': stage, 'error': str(exc)})
+            # 失败补值只进入明确标注的旧指标，绝不构造一条零营养“预测”。
+            fn += len({normalize_name(item['name']) for item in target['items']})
+            for field in NUMERIC_FIELDS:
+                squared[field] += target[field] ** 2
+            continue
+        sample_results.append({'index': index, 'status': 'valid', 'prediction': prediction,
+                               'raw_text': text})
         counts = ingredient_counts(prediction, target)
         tp += counts[0]; fp += counts[1]; fn += counts[2]
         for key, value in precision_recall_f1(*counts).items():
@@ -80,7 +92,8 @@ def evaluate_predictions(predictions, targets):
                 valid_squared[field] += error
     n = len(targets)
     return {'samples': n, 'json_parse_rate': parsed / n, 'schema_valid_rate': valid / n,
-            'valid_predictions': valid, 'failed_predictions': n - valid,
+            'valid_predictions': valid, 'failed_predictions': n - valid, 'invalid_predictions': n - valid,
+            'failure_counts_by_stage': dict(Counter(f['stage'] for f in failures)),
             'micro': precision_recall_f1(tp, fp, fn),
             'macro': {key: value / n for key, value in macro.items()},
             'counts': {'tp': tp, 'fp': fp, 'fn': fn},
@@ -106,7 +119,7 @@ def evaluate_predictions(predictions, targets):
                 'mae_g': sum(abs(e) for e in weight_errors) / len(weight_errors) if weight_errors else None,
                 'mse_g2': sum(e * e for e in weight_errors) / len(weight_errors) if weight_errors else None,
                 'scope': 'schema-valid predictions and matched normalized names only; unmatched items excluded'},
-            'failures': failures}
+            'failures': failures, 'sample_results': sample_results}
 
 
 def main():

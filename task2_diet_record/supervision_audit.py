@@ -37,6 +37,12 @@ def inspect_supervision(tokenizer, ids, labels, attention, inference_ids, render
             ids[-len(closure_ids):] == closure_ids and labels[-len(closure_ids):] == closure_ids,
         'termination_matches_generation_eos': bool(set(closure_special) & set(stop_ids))}
     return {'checks': checks, 'all_checks_passed': all(checks.values()), 'answer_start': boundary,
+            'rendered_prompt': rendered_prompt, 'rendered_full': rendered_full,
+            'token_table': [{'position': i, 'id': token, 'token': tokenizer.convert_ids_to_tokens(token),
+                             'decoded': tokenizer.decode([token], skip_special_tokens=False),
+                             'label': labels[i], 'attention': attention[i],
+                             'region': 'padding' if not attention[i] else 'prompt' if i < boundary else 'answer'}
+                            for i, token in enumerate(ids)] if shape_ok else [],
             'input_token_ids': ids, 'labels': labels, 'attention_mask': attention,
             'inference_prompt_ids': inference_ids, 'supervised_token_ids': supervised,
             'decoded_supervision': decoded, 'decoded_supervision_with_special': tokenizer.decode(supervised, skip_special_tokens=False),
@@ -66,6 +72,8 @@ def audit_one(processor, row, root, image_token_id, stop_ids, max_length):
             target_text, image_token_id, stop_ids, max_length)
         report['pixel_values_shape'] = list(batch['pixel_values'].shape)
         report['expected_target'] = row['target']
+        report['messages'] = user_messages() + [{'role': 'assistant',
+            'content': [{'type': 'text', 'text': target_text}]}]
         report['canonical_target_text'] = target_text
         report['checks']['original_target_text_matches_target'] = True
         report['checks']['training_inference_pixels_identical'] = torch.equal(batch['pixel_values'], inference['pixel_values'])

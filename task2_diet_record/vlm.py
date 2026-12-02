@@ -7,16 +7,19 @@ from .training_safety import (inspect_backbone, exact_target_pattern, validate_a
 
 def load_backbone(model_path, device='cpu', revision=None, allow_download=False, processor_path=None):
     import torch
-    from transformers import AutoProcessor, AutoModelForVision2Seq
+    from transformers import AutoConfig, AutoProcessor, Idefics3ForConditionalGeneration
     if device == 'cuda' and not torch.cuda.is_available():
         raise RuntimeError('CUDA unavailable')
     if device == 'xpu' and not (hasattr(torch, 'xpu') and torch.xpu.is_available()):
         raise RuntimeError('Intel XPU unavailable; use CPU or a supported training host')
     kwargs = {'local_files_only': not allow_download, 'revision': revision}
+    config = AutoConfig.from_pretrained(model_path, **kwargs)
+    if config.model_type != 'idefics3':
+        raise ValueError(f'{model_path}: expected an Idefics3 config, found {config.model_type!r}')
     processor = AutoProcessor.from_pretrained(processor_path or model_path, **kwargs)
     processor.tokenizer.padding_side = 'right'
-    model = AutoModelForVision2Seq.from_pretrained(model_path, torch_dtype=torch.float32,
-                                                 attn_implementation='eager', **kwargs)
+    model = Idefics3ForConditionalGeneration.from_pretrained(
+        model_path, config=config, torch_dtype=torch.float32, attn_implementation='eager', **kwargs)
     # 默认 float32，CPU/Intel 环境不假设支持 CUDA 量化或半精度。
     model.to(device)
     return model, processor

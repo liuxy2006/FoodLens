@@ -14,6 +14,13 @@ from .training_safety import build_safe_optimizer, verify_backward_scope, verify
 
 
 def validate_experiment(config, train_limit, max_steps):
+    if config.get('experiment_kind') == 'micro_overfit':
+        if train_limit is None or not 2 <= train_limit <= 8 or max_steps is None or not 1 <= max_steps <= 100:
+            raise ValueError('micro overfit requires 2..8 real train images and 1..100 optimizer steps')
+        if config['gradient_accumulation'] != 1 or config['batch_size'] != 1:
+            raise ValueError('micro overfit uses one image per optimizer step')
+        if config['epochs'] * train_limit < max_steps:
+            raise ValueError('micro overfit epoch budget is smaller than the requested steps')
     if config.get('experiment_kind') == 'schema_overfit':
         if train_limit != 16 or max_steps is None or not 1 <= max_steps <= config['maximum_optimizer_steps']:
             raise ValueError('schema overfit requires train-limit=16 and a total step cap of at most 100')
@@ -52,6 +59,8 @@ def main():
     parser.add_argument('--generate-val', type=int, default=0, help='额外生成前 N 个验证样本，0 表示仅算验证损失')
     parser.add_argument('--train-limit', type=int, help='仅用于集成测试的训练样本数')
     parser.add_argument('--resume', help='完整 checkpoint-xxxxxx 目录；恢复到新的 output 目录')
+    parser.add_argument('--init-adapter', help='从已有 Adapter 权重开始新实验，不恢复旧优化器/样本游标')
+    parser.add_argument('--validation-gate', help='全量训练必须提供 repair_validation 通过的 gate.json')
     parser.add_argument('--checkpoint-every', type=int, default=100)
     parser.add_argument('--verify-update', action='store_true')
     parser.add_argument('--verify-reload', action='store_true', help='保存前后对同一验证图片作确定性推理')
@@ -59,6 +68,8 @@ def main():
     parser.add_argument('--eval-every', type=int, default=0, help='优化器步间隔；0 保留原有轮末监控')
     parser.add_argument('--evaluate-start', action='store_true', help='更新前记录生成基线')
     args = parser.parse_args()
+    if args.resume and args.init_adapter:
+        parser.error('--resume and --init-adapter are mutually exclusive')
     if args.allow_download and (not args.revision or len(args.revision) != 40):
         parser.error('online download requires a full 40-character revision SHA')
     config = json.loads(Path(args.config).read_text(encoding='utf-8'))
@@ -71,6 +82,12 @@ def main():
     if args.generate_train < 0 or args.eval_every < 0 or args.generate_train and not args.eval_every:
         parser.error('train generation monitoring requires a positive --eval-every')
     validate_experiment(config, args.train_limit, args.max_steps)
+    saved = inspect_checkpoint(args.resume) if args.resume else None
+    if args.train_limit is None or args.train_limit > 8 and config.get('experiment_kind') != 'schema_overfit':
+        from .repair_validation import validate_full_training_gate
+        validate_full_training_gate(args.validation_gate, args.data_root, args.model_path or config['model'],
+                                    args.init_adapter or args.resume, config,
+                                    saved['signature'].get('initial_adapter_sha256') if saved else None)
     import numpy as np
     try:
         import torch
@@ -106,19 +123,23 @@ def main():
                  'model_config_sha256': file_sha256(model_config) if model_config.is_file() else None}
     import hashlib
     signature['prompt_sha256'] = hashlib.sha256(PROMPT.encode()).hexdigest()
+    if args.init_adapter:
+        signature['initial_adapter_sha256'] = file_sha256(Path(args.init_adapter) / 'adapter_model.safetensors')
+    elif saved and 'initial_adapter_sha256' in saved['signature']:
+        signature['initial_adapter_sha256'] = saved['signature']['initial_adapter_sha256']
     signature['monitor_protocol'] = {'generate_train': args.generate_train, 'generate_val': args.generate_val,
                                      'eval_every': args.eval_every}
-    saved = inspect_checkpoint(args.resume) if args.resume else None
     if saved:
         validate_resume_signature(saved['signature'], signature)
         if args.max_steps and args.max_steps <= saved['optimizer_steps']:
             parser.error('--max-steps is a TOTAL step limit and must exceed restored optimizer_steps')
     run_started = time.perf_counter()
     model, processor = load_backbone(model_path, args.device, args.revision, args.allow_download,
-                                     processor_path=args.resume)
-    model, targets = configure_lora(model, config, args.resume)
+                                     processor_path=args.resume or args.init_adapter)
+    model, targets = configure_lora(model, config, args.resume or args.init_adapter)
     model.print_trainable_parameters()
-    collate = SupervisedCollator(processor, config['max_length'], verify_answers=args.verify_update)
+    # 每个真实 batch 都核对完整答案；不再只抽查每轮第一条。
+    collate = SupervisedCollator(processor, config['max_length'], verify_answers=True)
     val_subset = Subset(val, range(min(args.val_limit, len(val)))) if args.val_limit else val
     val_loader = DataLoader(val_subset, batch_size=config['batch_size'], collate_fn=collate, num_workers=0,
                             generator=torch.Generator().manual_seed(config['seed']))
@@ -138,12 +159,18 @@ def main():
     import PIL
     versions['Pillow'] = PIL.__version__
     run = {'config': config, 'arguments': vars(args), 'versions': versions,
+           'model_class': type(model).__name__, 'base_model_class': type(model.get_base_model()).__name__,
+           'processor_class': type(processor).__name__, 'tokenizer_class': type(processor.tokenizer).__name__,
            'resolved_model_revision': getattr(model.config, '_commit_hash', None),
            'train_records': len(train), 'val_records': len(val_subset), 'signature': signature,
            'model_parameters': training_scope['total_parameters'],
            **training_scope, 'backbone_inventory': model._foodlens_backbone_inventory,
            'lora_targets': targets}
     run['prompt'] = PROMPT
+    from .repair_validation import identity
+    run['initialization'] = 'checkpoint_resume' if args.resume else 'adapter_warm_start' if args.init_adapter else 'fresh_lora'
+    run['config_sha256'] = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    run['asset_fingerprints'] = identity(model_path, args.resume or args.init_adapter, root, config)
     run['chat_template'] = getattr(processor, 'chat_template', None) or getattr(processor.tokenizer, 'chat_template', None)
     run['fixed_generation_ids'] = {'train': [r['dish_id'] for r in train.records[:args.generate_train]],
                                    'val': [r['dish_id'] for r in val.records[:args.generate_val]]}
@@ -152,7 +179,12 @@ def main():
         if not run['all_model_parameters_finite_before_training']:
             raise FloatingPointError('model has nonfinite parameters before training')
     import subprocess
-    run['code_commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    code_root = Path(__file__).resolve().parents[1]
+    commit = subprocess.run(['git', '-C', str(code_root), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    run['code_commit'] = commit.stdout.strip() if commit.returncode == 0 else None
+    run['code_sha256'] = {name: file_sha256(code_root / name) for name in (
+        'task2_diet_record/train.py', 'task2_diet_record/vlm.py', 'task2_diet_record/interfaces.py',
+        'task2_diet_record/schema.py', 'evaluation/diet_metrics.py')}
     (output / 'run.json').write_text(json.dumps(run, indent=2), encoding='utf-8')
     step = saved['optimizer_steps'] if saved else 0
     best = saved['best_val_loss'] if saved else None
@@ -232,6 +264,9 @@ def main():
                     diagnostics['cuda_peak_reserved_bytes'] = torch.cuda.max_memory_reserved()
                 with (output / 'steps.jsonl').open('a', encoding='utf-8') as stream:
                     stream.write(json.dumps(diagnostics) + '\n')
+                if args.verify_update:
+                    print(f'optimizer step {step}, loss={diagnostics["loss"]:.6f}, '
+                          f'updated LoRA tensors={diagnostics["updated_parameter_tensors"]}', flush=True)
                 next_sample = min(offset + (batch_index + 1) * config['batch_size'], len(train))
                 next_epoch = epoch + 1 if next_sample == len(train) else epoch
                 cursor = 0 if next_sample == len(train) else next_sample
