@@ -18,7 +18,10 @@ class CaptionDecoder(nn.Module):
             hidden_size,
             padding_idx=pad_id,
         )
-        self.position_embedding = nn.Embedding(max_length, hidden_size)
+        self.position_embedding = nn.Embedding(
+            max_length,
+            hidden_size,
+        )
 
         layer = nn.TransformerDecoderLayer(
             d_model=hidden_size,
@@ -27,7 +30,10 @@ class CaptionDecoder(nn.Module):
             dropout=0.1,
             batch_first=True,
         )
-        self.decoder = nn.TransformerDecoder(layer, num_layers=1)
+        self.decoder = nn.TransformerDecoder(
+            layer,
+            num_layers=1,
+        )
         self.output = nn.Linear(hidden_size, vocab_size)
 
     def forward(self, image_features, token_ids):
@@ -36,7 +42,10 @@ class CaptionDecoder(nn.Module):
         if not 1 <= length <= self.max_length:
             raise ValueError("文本序列长度超出了位置编码范围")
 
-        positions = torch.arange(length, device=token_ids.device)
+        positions = torch.arange(
+            length,
+            device=token_ids.device,
+        )
         text_features = (
             self.token_embedding(token_ids)
             + self.position_embedding(positions)
@@ -96,7 +105,7 @@ class ViTCaptionModel(nn.Module):
     def train(self, mode=True):
         super().train(mode)
 
-        # 当前实验冻结 ViT，解码器训练时编码器也保持评估模式。
+        # 当前实验冻结 ViT，解码器训练时编码器保持评估模式。
         self.encoder.eval()
         return self
 
@@ -127,7 +136,10 @@ class ViTCaptionModel(nn.Module):
         )
 
     def _next_log_probs(self, features, tokens, bos_id):
-        logits = self.decoder(features, tokens)[:, -1, :].clone()
+        logits = self.decoder(
+            features,
+            tokens,
+        )[:, -1, :].clone()
 
         # 描述中间不生成 PAD 或新的 BOS。
         logits[:, self.pad_id] = -torch.inf
@@ -149,12 +161,22 @@ class ViTCaptionModel(nn.Module):
         )
 
         for _ in range(max_length - 1):
-            log_probs = self._next_log_probs(features, tokens, bos_id)
+            log_probs = self._next_log_probs(
+                features,
+                tokens,
+                bos_id,
+            )
             next_tokens = log_probs.argmax(dim=-1)
 
             # 已完成的样本使用 EOS 占位，最后统一裁剪。
-            next_tokens = next_tokens.masked_fill(finished, eos_id)
-            tokens = torch.cat((tokens, next_tokens[:, None]), dim=1)
+            next_tokens = next_tokens.masked_fill(
+                finished,
+                eos_id,
+            )
+            tokens = torch.cat(
+                (tokens, next_tokens[:, None]),
+                dim=1,
+            )
             finished |= next_tokens.eq(eos_id)
 
             if finished.all().item():
@@ -178,12 +200,12 @@ class ViTCaptionModel(nn.Module):
         beam_size,
         length_penalty,
     ):
-        active = [([bos_id], 0.0)]
-        completed = []
+        beams = [([bos_id], 0.0)]
 
         def rank(hypothesis):
             sequence, log_probability = hypothesis
             generated_length = max(len(sequence) - 1, 1)
+
             return log_probability / (
                 generated_length ** length_penalty
             )
@@ -191,46 +213,51 @@ class ViTCaptionModel(nn.Module):
         for _ in range(max_length - 1):
             candidates = []
 
-            for sequence, score in active:
+            for sequence, score in beams:
+                # 已结束的候选保留原分数，不再追加词元。
+                if sequence[-1] == eos_id:
+                    candidates.append((sequence, score))
+                    continue
+
                 tokens = torch.tensor(
                     [sequence],
                     dtype=torch.long,
                     device=features.device,
                 )
                 log_probs = self._next_log_probs(
-                    features, tokens, bos_id
+                    features,
+                    tokens,
+                    bos_id,
                 )[0]
 
-                # 结束序列单独保留，后续不再扩展。
-                completed.append(
-                    (
-                        sequence + [eos_id],
-                        score + log_probs[eos_id].item(),
-                    )
+                # PAD、BOS 已被屏蔽，EOS 与普通词共同竞争。
+                count = min(
+                    beam_size,
+                    log_probs.numel() - 2,
                 )
-
-                log_probs[eos_id] = -torch.inf
-                count = min(beam_size, log_probs.numel() - 3)
                 values, indices = log_probs.topk(count)
 
                 for value, index in zip(
-                    values.tolist(), indices.tolist()
+                    values.tolist(),
+                    indices.tolist(),
                 ):
                     candidates.append(
                         (sequence + [index], score + value)
                     )
 
-            completed = sorted(
-                completed, key=rank, reverse=True
-            )[:beam_size]
-            active = sorted(
-                candidates, key=rank, reverse=True
+            beams = sorted(
+                candidates,
+                key=rank,
+                reverse=True,
             )[:beam_size]
 
-            if not active:
+            if all(
+                sequence[-1] == eos_id
+                for sequence, _ in beams
+            ):
                 break
 
-        return max(completed + active, key=rank)[0]
+        return max(beams, key=rank)[0]
 
     @torch.no_grad()
     def generate(
@@ -244,13 +271,17 @@ class ViTCaptionModel(nn.Module):
         length_penalty=0.7,
     ):
         if not 2 <= max_length <= self.decoder.max_length:
-            raise ValueError("最大生成长度须在 2 与位置编码容量之间")
+            raise ValueError(
+                "最大生成长度须在 2 与位置编码容量之间"
+            )
 
         if strategy not in {"greedy", "beam"}:
             raise ValueError("解码策略必须是 greedy 或 beam")
 
         if beam_size < 1 or length_penalty < 0:
-            raise ValueError("Beam 宽度须为正数，长度惩罚须非负")
+            raise ValueError(
+                "Beam 宽度须为正数，长度惩罚须非负"
+            )
 
         vocab_size = self.decoder.output.out_features
 
@@ -258,7 +289,9 @@ class ViTCaptionModel(nn.Module):
             raise ValueError("词表至少需要 4 个词元")
 
         if len({self.pad_id, bos_id, eos_id}) != 3:
-            raise ValueError("PAD、BOS 和 EOS 的编号须互不相同")
+            raise ValueError(
+                "PAD、BOS 和 EOS 的编号须互不相同"
+            )
 
         if not 0 <= bos_id < vocab_size:
             raise ValueError("BOS 编号超出词表范围")
@@ -274,7 +307,10 @@ class ViTCaptionModel(nn.Module):
 
             if strategy == "greedy" or beam_size == 1:
                 return self._greedy(
-                    features, bos_id, eos_id, max_length
+                    features,
+                    bos_id,
+                    eos_id,
+                    max_length,
                 )
 
             sequences = []
@@ -297,7 +333,7 @@ class ViTCaptionModel(nn.Module):
 
 
 def smoke_test():
-    """使用随机小图检查训练和解码流程，无需下载预训练权重。"""
+    """使用随机小图检查训练和解码，无需下载预训练权重。"""
     torch.manual_seed(2026)
 
     config = ViTConfig(
@@ -308,7 +344,10 @@ def smoke_test():
         num_attention_heads=4,
         intermediate_size=128,
     )
-    encoder = ViTModel(config, add_pooling_layer=False)
+    encoder = ViTModel(
+        config,
+        add_pooling_layer=False,
+    )
 
     model = ViTCaptionModel(
         encoder=encoder,
