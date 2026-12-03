@@ -1,0 +1,27 @@
+{
+  "stage": "validation_pilot",
+  "judge_model": "glm-4.1v-thinking-flash",
+  "expected_count": 10,
+  "valid_count": 10,
+  "pending_count": 0,
+  "models": {
+    "model_a": {
+      "valid_count": 5,
+      "mean_scores": {
+        "semantic_correctness": 1.8,
+        "coverage": 2.2,
+        "hallucination": 1.6,
+        "fluency": 3.2
+      }
+    },
+    "model_b": {
+      "valid_count": 5,
+      "mean_scores": {
+        "semantic_correctness": 2.6,
+        "coverage": 2.6,
+        "hallucination": 2.2,
+        "fluency": 3.0
+      }
+    }
+  }
+}

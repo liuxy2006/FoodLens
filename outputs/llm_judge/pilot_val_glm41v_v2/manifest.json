@@ -1,0 +1,65 @@
+{
+  "stage": "validation_pilot",
+  "judge_model": "glm-4.1v-thinking-flash",
+  "endpoint": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+  "seed": 2026,
+  "sample_ids": [
+    "val:Bistek_0082.jpg",
+    "val:Corned_beef_sandwich_0031.jpg",
+    "val:Jambalaya_0031.jpg",
+    "val:White_cut_chicken_0017.jpg",
+    "val:Kachori_0001.jpg"
+  ],
+  "request_order": [
+    [
+      "val:Bistek_0082.jpg",
+      "model_a"
+    ],
+    [
+      "val:Kachori_0001.jpg",
+      "model_b"
+    ],
+    [
+      "val:Corned_beef_sandwich_0031.jpg",
+      "model_a"
+    ],
+    [
+      "val:Kachori_0001.jpg",
+      "model_a"
+    ],
+    [
+      "val:Jambalaya_0031.jpg",
+      "model_b"
+    ],
+    [
+      "val:Jambalaya_0031.jpg",
+      "model_a"
+    ],
+    [
+      "val:White_cut_chicken_0017.jpg",
+      "model_b"
+    ],
+    [
+      "val:White_cut_chicken_0017.jpg",
+      "model_a"
+    ],
+    [
+      "val:Corned_beef_sandwich_0031.jpg",
+      "model_b"
+    ],
+    [
+      "val:Bistek_0082.jpg",
+      "model_b"
+    ]
+  ],
+  "source_sha256": {
+    "references": "9cae6d12aa4d1af8000bacaedd208e95a4f158614574bcfef04cebb79eb5e218",
+    "model_a": "8e3ffe4c3078c80edc44ed1a3a92fc476c92d2c111b648cd94c5add6e96072b0",
+    "model_b": "89c1fbd1a950d6599300062ca0421a5d263aecb7eb0e3a05d1e21b0ab636659e"
+  },
+  "rubric_sha256": "76ce2c20c1ee6b795bc408fcdc89b61d574e635e26c1e4faae606c7b2aed2169",
+  "max_tokens": 8192,
+  "thinking": "model_default",
+  "image_processing": "EXIF transpose; RGB; max side 1024; JPEG quality 90",
+  "score_direction": "all dimensions: higher is better"
+}

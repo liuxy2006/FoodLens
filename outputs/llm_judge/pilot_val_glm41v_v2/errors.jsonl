@@ -1,0 +1,3 @@
+{"sample_id": "val:Corned_beef_sandwich_0031.jpg", "source": "model_a", "attempt": 1, "error": "输出解析失败：Extra data: line 14 column 1 (char 353)"}
+{"sample_id": "val:Jambalaya_0031.jpg", "source": "model_b", "attempt": 1, "error": "输出解析失败：Extra data: line 11 column 1 (char 331)"}
+{"sample_id": "val:Jambalaya_0031.jpg", "source": "model_b", "attempt": 2, "error": "输出解析失败：Expecting ',' delimiter: line 16 column 31 (char 470)"}
