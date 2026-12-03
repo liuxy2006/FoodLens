@@ -7,7 +7,7 @@ from .generation_trace import eos_ids
 from .schema import SCHEMA, validated_output
 
 
-def schema_grammar(schema=SCHEMA):
+def schema_grammar(schema=SCHEMA, *, numeric_rules=None):
     """字段来自正式 Schema。规范化键序、空白与数字表示只作用于生成。"""
     numeric = {"type": "number", "minimum": 0}
     name_schema = {"type": "string", "minLength": 1, "pattern": r"\S"}
@@ -36,8 +36,11 @@ def schema_grammar(schema=SCHEMA):
     # Python 的 \S 排除这些空白。C0 控制字符已被 JSON 字符规则排除。
     blanks = r"\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
     excluded = r'\u0000-\u001f"\\'
-    root = object_rule(root_keys, {"items": "items"})
-    item_rule = object_rule(item_keys, {"name": "name"})
+    numeric_rules = numeric_rules or {}
+    root = object_rule(root_keys, {"items": "items", **{key: numeric_rules[key] for key in root_keys
+                                                      if key in numeric_rules}})
+    item_rule = object_rule(item_keys, {"name": "name", **({"weight_g": numeric_rules["weight_g"]}
+                                                        if "weight_g" in numeric_rules else {})})
     escaped = " | ".join(json.dumps(token) for token in ('\\"', '\\\\'))
     quote = json.dumps('"')
     return "\n".join((
@@ -86,7 +89,7 @@ def check_matcher(backend):
 
 
 class XGrammarBackend:
-    def __init__(self, model, tokenizer):
+    def __init__(self, model, tokenizer, *, grammar=None):
         import xgrammar
 
         self.library = xgrammar
@@ -100,7 +103,7 @@ class XGrammarBackend:
             raise ValueError("generation EOS is outside the logits vocabulary")
         tokenizer_info = xgrammar.TokenizerInfo.from_huggingface(
             tokenizer, vocab_size=self.vocab_size, stop_token_ids=self.stop_ids)
-        self.grammar = schema_grammar()
+        self.grammar = schema_grammar() if grammar is None else grammar
         self.compiled = xgrammar.GrammarCompiler(tokenizer_info).compile_grammar(self.grammar)
 
     def matcher(self):
@@ -153,9 +156,10 @@ class JsonLogitsMask:
 class ConstrainedGenerate:
     """只注入 generate 参数。Processor、模型权重和解码路径仍由现有接口负责。"""
 
-    def __init__(self, model, backend):
+    def __init__(self, model, backend, *, mask_factory=JsonLogitsMask):
         self.model = model
         self.backend = backend
+        self.mask_factory = mask_factory
         self.last_mask_audit = None
         self.generation_config = deepcopy(model.generation_config)
         self.termination_overrides = {}
@@ -170,9 +174,11 @@ class ConstrainedGenerate:
     def generate(self, **inputs):
         from transformers import LogitsProcessorList
 
-        processor = JsonLogitsMask(self.backend, inputs["input_ids"].shape[1])
+        processor = self.mask_factory(self.backend, inputs["input_ids"].shape[1])
         try:
             return self.model.generate(**inputs, generation_config=self.generation_config,
                                        logits_processor=LogitsProcessorList([processor]))
         finally:
             self.last_mask_audit = {"calls": processor.calls, "eos_only_calls": processor.eos_only_calls}
+            if hasattr(processor, "boundary_hits"):
+                self.last_mask_audit["boundary_hits"] = processor.boundary_hits

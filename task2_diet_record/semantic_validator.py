@@ -106,3 +106,42 @@ def inspect_prediction(raw_text, profile):
             "mass": {"item_sum_g": sum_items, "plate_g": total, "signed_gap_g": delta,
                      "absolute_gap_g": abs(delta), "tolerance_g": tolerance,
                      "consistent": abs(delta) <= tolerance}}
+
+
+def inspect_with_bounds(raw_text, profile, caps):
+    """为对照增加可能近义重复和实验上限告警，沿用现有质量检查。"""
+    report = inspect_prediction(raw_text, profile)
+    if report["status"] != "CHECKED":
+        return report
+    record = json.loads(raw_text, parse_float=Decimal, parse_int=Decimal)
+    preparation = {"scrambled", "boiled", "fried", "poached", "steamed", "roasted",
+                   "sliced", "diced", "chopped", "raw", "cooked", "baked"}
+    variants = defaultdict(set)
+    for item in record["items"]:
+        name = normalize_name(item["name"])
+        words = name.split()
+        while len(words) > 1 and words[0] in preparation:
+            words.pop(0)
+        base = " ".join(words)
+        variants["egg" if base == "eggs" else base].add(name)
+    for names in variants.values():
+        if len(names) > 1:
+            report["issues"].append({"code": "possible_near_duplicate", "severity": "warning",
+                                     "path": ["items"], "evidence": {"distinct_names": sorted(names)}})
+            advice = "Review near-duplicate entries in the image; retain the generated names and both weights."
+            if advice not in report["suggestions"]:
+                report["suggestions"].append(advice)
+
+    fields = [([key], record[key]) for key in caps if key != "weight_g"]
+    fields += [(["items", i, "weight_g"], item["weight_g"]) for i, item in enumerate(record["items"])]
+    for path, quantity in fields:
+        cap = caps[path[-1]]
+        if quantity > cap:
+            report["issues"].append({"code": "above_experiment_bound", "severity": "high", "path": path,
+                                     "evidence": {"value": quantity, "inclusive_max": cap}})
+            advice = "Audit the unusually large generated amount; no clipping or replacement was applied."
+            if advice not in report["suggestions"]:
+                report["suggestions"].append(advice)
+    if report["issues"]:
+        report["severity"] = "high" if any(issue["severity"] == "high" for issue in report["issues"]) else "warning"
+    return report

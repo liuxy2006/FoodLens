@@ -3,7 +3,9 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 from importlib.metadata import version
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,9 @@ from scripts.run_member_c_constrained import aggregate
 from task2_diet_record.checkpoint import file_sha256
 from task2_diet_record.constrained_json import ConstrainedGenerate, XGrammarBackend, check_matcher, schema_grammar
 from task2_diet_record.generation_trace import prompt_hash
-from task2_diet_record.semantic_validator import build_v1_profile, inspect_prediction
+from task2_diet_record.numeric_bounds import (ObservedBoundedMask, bounded_grammar, check_boundaries, numeric_literals,
+                                             train_numeric_bounds)
+from task2_diet_record.semantic_validator import build_v1_profile, inspect_prediction, inspect_with_bounds
 
 
 C2_PATH = ab.CONFIG_PATH.with_name("member_c_prompt_c2.txt")
@@ -82,6 +86,60 @@ def assess_pilot(arms, pairs):
     return "REVIEW_SIX_IMAGE_EXPANSION" if clear else "HOLD_NO_CLEAR_IMPROVEMENT"
 
 
+def load_saved_c2_run(directory, config, include_records=False):
+    expected = {(arm, dish): split for arm in ("C", "C2") for dish, split in zip(PILOT, ("train", "val"))}
+    prompt_hashes = {"C": config["prompts"]["C"]["sha256"],
+                     "C2": prompt_hash(C2_PATH.read_text(encoding="utf-8").strip())}
+    files = {name: directory / name for name in ("samples.jsonl", "summary.json", "semantic.json", "runtime.json")}
+    rows, source_rows = [], []
+    for line in files["samples.jsonl"].read_bytes().splitlines():
+        row = json.loads(line)
+        arm, dish = row["arm"], row["dish_id"]
+        split = expected.pop((arm, dish), None)
+        if (split is None or split != row["split"] or row["image_sha256"] != config["fixed_image_sha256"][dish]
+                or row["trace"]["prompt_sha256"] != prompt_hashes[arm]):
+            raise ValueError(f"unexpected, repeated or mismatched saved row: {arm}/{dish}")
+        source_rows.append(row)
+        offset, runs = 0, []
+        for token, group in groupby(row["new_token_ids"]):
+            length = sum(1 for _ in group)
+            if length >= 4:
+                runs.append({"token_id": token, "start_index": offset, "length": length})
+            offset += length
+        rows.append({"arm": arm, "split": split, "dish_id": dish, "raw_text": row["raw_text"],
+                     "new_token_ids": row["new_token_ids"], "mask": row.get("logits_mask_audit"),
+                     "repeated_token_runs": runs,
+                     "numeric_literals": numeric_literals(row["raw_text"]) if row["schema_valid"] else []})
+    if expected:
+        raise ValueError(f"saved two-image pilot is incomplete: {sorted(expected)}")
+    report = {"files_sha256": {name: file_sha256(path) for name, path in files.items()},
+              "summary": json.loads(files["summary.json"].read_text(encoding="utf-8")),
+              "runtime": json.loads(files["runtime.json"].read_text(encoding="utf-8")),
+              "semantic": json.loads(files["semantic.json"].read_text(encoding="utf-8")), "samples": rows}
+    if include_records:
+        report["source_records"] = source_rows
+    return report
+
+
+def validate_reused_runtime(saved, hashes, versions, config, backend):
+    runtime = saved["runtime"]
+
+    def by_filename(table):
+        names = {}
+        for path, digest in table.items():
+            name = Path(path).name
+            if name in names and names[name] != digest:
+                raise ValueError(f"ambiguous model/Processor fingerprint: {name}")
+            names[name] = digest
+        return names
+
+    if (runtime["adapter"] is not None or runtime["generation"] != config["generation"]
+            or runtime["grammar"] != backend.grammar or runtime["eos_ids"] != backend.stop_ids
+            or runtime["versions"] != versions
+            or by_filename(runtime["asset_sha256"]) != by_filename(hashes)):
+        raise ValueError("saved C/C2 runtime does not match the current base model, Processor, grammar and decode settings")
+
+
 def pilot_assets(data_root, model_root, config):
     rows, annotation_assets = find_annotation_set(data_root)
     model_path, processor_path, model_assets = find_model_assets(model_root)
@@ -113,7 +171,7 @@ def pilot_assets(data_root, model_root, config):
             "processor": str(processor_path) if processor_path else None}, samples, profile
 
 
-def run_pilot(output, inventory, samples, profile, prompts, config):
+def run_pilot(output, inventory, samples, profile, prompts, config, numeric_bounds=None, reuse_path=None):
     model_path, processor_path = Path(inventory["model"]), Path(inventory["processor"])
     files = {model_path / "model.safetensors", *(model_path.glob("*.json")), *(processor_path.glob("*"))}
     hashes = {str(path): file_sha256(path) for path in sorted(files)
@@ -121,21 +179,40 @@ def run_pilot(output, inventory, samples, profile, prompts, config):
                                      or path.suffix in (".json", ".txt", ".model", ".jinja"))}
     if hashes[str(model_path / "model.safetensors")] != ab.MODEL_SHA256:
         raise ValueError("base model hash mismatch")
+    saved = load_saved_c2_run(reuse_path, config, include_records=True) if reuse_path else None
     model, processor = ab.load_backbone(str(model_path), device="cuda", allow_download=False,
                                        processor_path=str(processor_path))
     backend = XGrammarBackend(model, processor.tokenizer)
     check_matcher(backend)
-    wrapper = ConstrainedGenerate(model, backend)
+    reused = {}
+    if saved:
+        validate_reused_runtime(saved, hashes, inventory["versions"], config, backend)
+        reused = {(row["arm"], row["dish_id"]): row for row in saved["source_records"]}
+    wrappers = {arm: ConstrainedGenerate(model, backend) for arm in prompts}
+    backends = dict.fromkeys(prompts, backend)
+    caps = numeric_bounds["inclusive_max"] if numeric_bounds else None
+    if caps is not None:
+        bounded = XGrammarBackend(model, processor.tokenizer, grammar=bounded_grammar(caps))
+        check_matcher(bounded)
+        check_boundaries(bounded, caps)
+        backends["C2-Bounded"] = bounded
+        wrappers["C2-Bounded"] = ConstrainedGenerate(
+            model, bounded, mask_factory=partial(ObservedBoundedMask, reference_backend=backend))
     trace = ab.ProcessorInputTrace(processor, model.config.image_token_id)
-    predictors = {arm: ab.TransformersDietModel(wrapper, trace, prompt=text,
+    predictors = {arm: ab.TransformersDietModel(wrappers[arm], trace, prompt=text,
                                                max_new_tokens=config["generation"]["max_new_tokens"])
-                  for arm, text in prompts.items()}
+                  for arm, text in prompts.items() if not saved or arm == "C2-Bounded"}
     write_report(output / "runtime.json", {
         "model_class": type(model).__name__, "processor_class": type(processor).__name__, "adapter": None,
         "asset_sha256": hashes, "versions": inventory["versions"], "generation": config["generation"],
         "eos_ids": backend.stop_ids, "grammar": backend.grammar, "pilot_dish_ids": PILOT,
         "prompt": {arm: {"text": text, "sha256": prompt_hash(text)} for arm, text in prompts.items()},
         "profile_train_sha256": profile["train_sha256"],
+        "numeric_bounds": numeric_bounds,
+        "bounded_grammar": backends["C2-Bounded"].grammar if caps is not None else None,
+        "retry_policy": "none; each arm generates one unmodified attempt per image",
+        "reused_baseline": ({"directory": str(reuse_path), "files_sha256": saved["files_sha256"]}
+                            if saved else None),
     })
     results = {arm: [] for arm in prompts}
     audits = {arm: [] for arm in prompts}
@@ -145,29 +222,61 @@ def run_pilot(output, inventory, samples, profile, prompts, config):
             if file_sha256(sample["image_path"]) != sample["image_sha256"]:
                 raise ValueError(f"image changed after preflight: {sample['dish_id']}")
             pair = {}
-            for arm, predictor in predictors.items():
-                wrapper.last_mask_audit = None
-                row = ab.observe(predictor, trace, sample, arm)
-                mask = wrapper.last_mask_audit or {}
+            for arm in prompts:
+                if (arm, sample["dish_id"]) in reused:
+                    row = {**reused[arm, sample["dish_id"]], "generation_origin": "reused_kaggle_export"}
+                    mask = row["logits_mask_audit"] or {}
+                else:
+                    wrapper = wrappers[arm]
+                    wrapper.last_mask_audit = None
+                    row = ab.observe(predictors[arm], trace, sample, arm)
+                    row.update(logits_mask_audit=wrapper.last_mask_audit, generation_origin="new_generation")
+                    mask = wrapper.last_mask_audit or {}
                 suffix = row.get("new_token_ids") or []
-                row["logits_mask_audit"] = wrapper.last_mask_audit
                 row["grammar_eos_valid"] = (mask.get("calls") == len(suffix) and mask.get("eos_only_calls") == 1
-                                             and backend.validate_tokens(suffix))
+                                             and backends[arm].validate_tokens(suffix))
+                if caps is not None:
+                    row.update(attempt=1, retry_reason=None)
                 raw_stream.write(json_record(row) + "\n")
                 raw_stream.flush()
                 results[arm].append(row)
-                audits[arm].append({"dish_id": row["dish_id"], **inspect_prediction(row["raw_text"], profile)})
+                diagnostic = (inspect_with_bounds(row["raw_text"], profile, caps) if caps is not None
+                              else inspect_prediction(row["raw_text"], profile))
+                audits[arm].append({"dish_id": row["dish_id"], **diagnostic})
                 pair[arm] = row
             matched = all(not row.get("runtime_error") and row["grammar_eos_valid"]
                           and row["trace"]["prompt_sha256"] == prompt_hash(prompts[arm])
                           for arm, row in pair.items())
+            if matched and caps is not None:
+                matched = pair["C2"]["trace"]["input_token_ids"] == pair["C2-Bounded"]["trace"]["input_token_ids"]
             pairs.append({"dish_id": sample["dish_id"], "matched_inputs_and_decode":
-                          matched and ab.paired_inputs_match(pair["C"], pair["C2"])})
+                          matched and all(ab.paired_inputs_match(pair["C"], pair[arm]) for arm in pair if arm != "C")})
     arms = {arm: {"official": aggregate(records, [sample["target"] for sample in samples]),
                   "semantic": semantic_summary(audits[arm])} for arm, records in results.items()}
     result = assess_pilot(arms, pairs)
+    split_results = {}
+    if caps is not None:
+        for split in ("train", "val"):
+            indices = [index for index, sample in enumerate(samples) if sample["split"] == split]
+            split_results[split] = {}
+            for arm, records in results.items():
+                subset = [records[index] for index in indices]
+                diagnostic = semantic_summary([audits[arm][index] for index in indices])
+                mask_hits = [hit for row in subset for hit in (row["logits_mask_audit"] or {}).get("boundary_hits", [])]
+                split_results[split][arm] = {
+                    "official": aggregate(subset, [samples[index]["target"] for index in indices]),
+                    "semantic": diagnostic, "semantic_issue_count": sum(diagnostic["issue_counts"].values()),
+                    "numeric_bound_mask_hits": len(mask_hits) if arm == "C2-Bounded" else None,
+                    "raw_values_above_bound": diagnostic["issue_counts"].get("above_experiment_bound", 0),
+                }
+        bounded_ready = all(pair["matched_inputs_and_decode"] for pair in pairs) and (
+            arms["C2-Bounded"]["official"].get("raw_schema_valid_rate") == 1
+            and not any(row["issues"] and any(issue["code"] == "above_experiment_bound"
+                                              for issue in row["issues"]) for row in audits["C2-Bounded"]))
+        result = "BOUNDED_PILOT_RECORDED" if bounded_ready else "HOLD_BOUNDED_PILOT"
     write_report(output / "semantic.json", audits)
-    write_report(output / "summary.json", {"arms": arms, "pairs": pairs, "decision": result,
+    write_report(output / "summary.json", {"arms": arms, "by_split": split_results, "pairs": pairs, "decision": result,
+                                          "pooled_scope": "diagnostic across train and val, not validation performance",
                                           "formal_training_recommended": False})
     return result
 
@@ -175,14 +284,20 @@ def run_pilot(output, inventory, samples, profile, prompts, config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-root", required=True, type=Path)
-    parser.add_argument("--audit-samples", type=Path, help="离线复核现有六图 samples.jsonl")
+    offline = parser.add_mutually_exclusive_group()
+    offline.add_argument("--audit-samples", type=Path, help="离线复核现有六图 samples.jsonl")
+    offline.add_argument("--inspect-c2-run", type=Path, help="离线检查真实 C/C2 两图产物目录")
     parser.add_argument("--train-source", type=Path, default=Path("data/raw/annotations.zip"))
     parser.add_argument("--model", type=Path)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--run", action="store_true", help="显式运行两图 C/C2 零样本对照")
+    parser.add_argument("--bounded", action="store_true", help="加入使用原 C2 提示的有界数字对照")
+    parser.add_argument("--reuse-c2-run", type=Path, help="复用完整真实 C/C2 记录，只生成 C2-Bounded")
     args = parser.parse_args()
-    if not args.audit_samples and (not args.model or not args.data):
-        parser.error("provide --audit-samples or both --model and --data")
+    if args.reuse_c2_run and (not args.bounded or args.audit_samples or args.inspect_c2_run):
+        parser.error("--reuse-c2-run requires --bounded in pilot mode")
+    if not (args.audit_samples or args.inspect_c2_run) and (not args.model or not args.data):
+        parser.error("provide --audit-samples, --inspect-c2-run, or both --model and --data")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     output = args.output_root / f"{datetime.now(timezone.utc):%Y%m%d_%H%M%S}_{uuid4().hex[:8]}"
@@ -190,20 +305,35 @@ def main():
     status = {"status": "BLOCKED", "output": str(output), "errors": []}
     try:
         config = ab.load_experiment()
-        if args.audit_samples:
+        if args.inspect_c2_run:
+            write_report(output / "saved_c2_numeric_audit.json", load_saved_c2_run(args.inspect_c2_run, config))
+            status["status"] = "AUDIT_COMPLETE"
+        elif args.audit_samples:
+            if args.bounded:
+                raise ValueError("--bounded applies to the pilot, not the existing six-image audit")
             audit = audit_baseline(args.audit_samples, build_v1_profile(args.train_source), config)
             write_report(output / "baseline_semantic.json", audit)
             status["status"] = "AUDIT_COMPLETE"
         else:
             prompts = {"C": config["prompts"]["C"]["text"], "C2": C2_PATH.read_text(encoding="utf-8").strip()}
             inventory, samples, profile = pilot_assets(args.data, args.model, config)
+            numeric_bounds = None
+            if args.bounded and profile is not None:
+                train = inventory["annotation_assets"]["selected"]["splits"]["train"]["path"]
+                numeric_bounds = train_numeric_bounds(train)
+                prompts["C2-Bounded"] = prompts["C2"]
+                if not inventory["errors"]:
+                    from xgrammar import Grammar
+                    Grammar.from_ebnf(bounded_grammar(numeric_bounds["inclusive_max"]))
+                write_report(output / "numeric_bounds.json", numeric_bounds)
             write_report(output / "preflight.json", inventory)
             status["errors"] = inventory["errors"]
             if not inventory["errors"]:
                 status["status"] = "PREFLIGHT_READY"
                 if args.run:
                     status["status"] = "FAILED"
-                    status["status"] = run_pilot(output, inventory, samples, profile, prompts, config)
+                    status["status"] = run_pilot(output, inventory, samples, profile, prompts, config,
+                                                 numeric_bounds, args.reuse_c2_run)
     except Exception as exc:
         status["errors"].append(f"{type(exc).__name__}: {exc}")
     write_report(output / "status.json", status)
