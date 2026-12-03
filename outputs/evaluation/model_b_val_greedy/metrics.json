@@ -1,0 +1,20 @@
+{
+  "sample_count": 1976,
+  "model_name": "vit_transformer",
+  "decode_strategy": "greedy",
+  "tokenizer": "COCO Stanford PTB lowercase and punctuation removal",
+  "pycocoevalcap_version": "1.2",
+  "cider_implementation": "pycocoevalcap Cider with clipping, sigma=6, native x10 scale",
+  "document_frequency_source": "all reference samples in this evaluation file",
+  "references_sha256": "9cae6d12aa4d1af8000bacaedd208e95a4f158614574bcfef04cebb79eb5e218",
+  "predictions_sha256": "89c1fbd1a950d6599300062ca0421a5d263aecb7eb0e3a05d1e21b0ab636659e",
+  "metrics": {
+    "BLEU-1": 0.3421265505363203,
+    "BLEU-2": 0.18954994163923897,
+    "BLEU-3": 0.11260327384940419,
+    "BLEU-4": 0.06665197578703136,
+    "ROUGE-L": 0.29646087926768305,
+    "CIDEr-D": 0.5362005833725231,
+    "METEOR": 0.1300055601377486
+  }
+}

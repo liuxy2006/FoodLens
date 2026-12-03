@@ -1,0 +1,13 @@
+{
+  "checkpoint": "/root/autodl-tmp/FoodLens/outputs/model_b/best.pt",
+  "checkpoint_epoch": 9,
+  "vocabulary_hash": "4a240119d905189e3d467355e98c02ee7a598ab737582ff31057e04300874585",
+  "model_name": "vit_transformer",
+  "strategy": "greedy",
+  "beam_size": 3,
+  "length_penalty": 0.7,
+  "max_length": 48,
+  "device": "cuda",
+  "sample_count": 1976,
+  "limit": null
+}

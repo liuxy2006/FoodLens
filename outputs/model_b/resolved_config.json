@@ -1,0 +1,26 @@
+{
+  "data": {
+    "image_root": "${FOOD500CAP_ROOT}/prepared/images",
+    "train_annotations": "${FOOD500CAP_ROOT}/prepared/annotations/train.jsonl",
+    "val_annotations": "${FOOD500CAP_ROOT}/prepared/annotations/val.jsonl"
+  },
+  "text": {
+    "vocabulary_path": "outputs/model_a/vocab.json",
+    "max_length": 48
+  },
+  "model": {
+    "encoder_name": "google/vit-base-patch16-224"
+  },
+  "training": {
+    "seed": 2026,
+    "device": "cuda",
+    "batch_size": 32,
+    "num_workers": 4,
+    "epochs": 20,
+    "learning_rate": 0.0003,
+    "weight_decay": 0.0001,
+    "grad_clip": 5.0,
+    "early_stopping_patience": 5,
+    "output_dir": "outputs/model_b"
+  }
+}
