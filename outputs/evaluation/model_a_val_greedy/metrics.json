@@ -1,0 +1,20 @@
+{
+  "sample_count": 1976,
+  "model_name": "resnet50_gru",
+  "decode_strategy": "greedy",
+  "tokenizer": "COCO Stanford PTB lowercase and punctuation removal",
+  "pycocoevalcap_version": "1.2",
+  "cider_implementation": "pycocoevalcap Cider with clipping, sigma=6, native x10 scale",
+  "document_frequency_source": "all reference samples in this evaluation file",
+  "references_sha256": "9cae6d12aa4d1af8000bacaedd208e95a4f158614574bcfef04cebb79eb5e218",
+  "predictions_sha256": "8e3ffe4c3078c80edc44ed1a3a92fc476c92d2c111b648cd94c5add6e96072b0",
+  "metrics": {
+    "BLEU-1": 0.32059672470468903,
+    "BLEU-2": 0.16391001521340406,
+    "BLEU-3": 0.0923425497298609,
+    "BLEU-4": 0.05176221941800457,
+    "ROUGE-L": 0.27368268086683123,
+    "CIDEr-D": 0.42130006793559494,
+    "METEOR": 0.11514783886964765
+  }
+}
