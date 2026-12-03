@@ -1,0 +1,61 @@
+{
+  "name": "member_c_prompt_abc_v1",
+  "ground_truth": {
+    "schema_version": "nutrition5k-student-v1",
+    "archive": "data/raw/annotations.zip",
+    "archive_sha256": "d877e9da81fe0a589220bbf93a218331c678d501611bced476e8cc2a6a743cdf",
+    "split_sha256": {
+      "train": "29a3742405361c00f8f8908bec7c5944a762b3e5529e5fd9e84d6bc95265c856",
+      "val": "d0ea314b21c6d97dd3a592f444ac9143024cc91a131facc9343bf42bea086ccc"
+    }
+  },
+  "base_model": {
+    "id": "HuggingFaceTB/SmolVLM-256M-Instruct",
+    "expected_revision": "7e3e67edbbed1bf9888184d9df282b700a323964",
+    "local_files_only": true
+  },
+  "cohort": {
+    "train": [
+      "dish_1559149615",
+      "dish_1559149650",
+      "dish_1559149688",
+      "dish_1559149719"
+    ],
+    "val": [
+      "dish_1561567053",
+      "dish_1561567086"
+    ]
+  },
+  "fixed_image_sha256": {
+    "dish_1559149615": "c922f5d1988abb9d2299f541789a81206662124eade43864ce017fb396684789",
+    "dish_1559149650": "54eb908f93d2eea702da0ea91551f7df197bf1c68f784c20094bee3380fbd96a",
+    "dish_1559149688": "ca781f11ff6e24ac320e85cc5492a0acac318130698da2cae1a00bf30a7b6bf9",
+    "dish_1559149719": "39ab611a30815f5044f451d97be7875e11a22942afa92f7dc253825f9cb541cb",
+    "dish_1561567053": "992860fa099b3e32616f2125af32720242108ee7794972b7ea4ab934d041f50b",
+    "dish_1561567086": "1338a220fe265d9bd6c21a5777d23189901e07189a517dd12dbfd02d7609329f"
+  },
+  "generation": {
+    "do_sample": false,
+    "num_beams": 1,
+    "use_cache": true,
+    "max_new_tokens": 1024,
+    "eos": "loaded_base_generation_config"
+  },
+  "prompts": {
+    "A": {
+      "text": "Estimate the ingredients and nutrition in this food image. Return only one JSON object. Use exactly these top-level keys: \"items\", \"total_weight_g\", \"total_calories_kcal\", \"protein_g\", \"fat_g\", \"carbohydrate_g\". \"items\" must be an array of objects, each with exactly \"name\" (a nonempty string) and \"weight_g\" (a nonnegative JSON number). All five top-level nutrition/weight values must be nonnegative JSON numbers, not strings. Do not rename keys, add fields, or include explanations or Markdown.",
+      "sha256": "74a1bfa4f020ebd42fb51af00360e74f6f13fbffed6f6c0146140604232cead7",
+      "characters": 496
+    },
+    "B": {
+      "text": "Estimate the ingredients and nutrition in this food image. Return exactly one JSON object with exactly these top-level keys: items, total_weight_g, total_calories_kcal, protein_g, fat_g, carbohydrate_g. items must be an array of objects, each containing exactly name (a nonblank string) and weight_g (a nonnegative JSON number). Each item weight is the ingredient's weight; top-level weight and nutrition values are whole-dish totals. All numeric values must be nonnegative JSON numbers without unit strings. Do not include extra keys or text.",
+      "sha256": "bed64a2b1c80d41c634f068cc33c8a7f94494adc7f7ff4319d12661c405b3050",
+      "characters": 543
+    },
+    "C": {
+      "text": "From the image, estimate recipe ingredients, their weights, and the plate's total weight and nutrition. Return one JSON object with items, total_weight_g, total_calories_kcal, protein_g, fat_g, carbohydrate_g. items is an array of objects with a nonblank string name and weight_g. Use nonnegative JSON numbers for all amounts (g or kcal as keyed). No extra keys or text.",
+      "sha256": "92728998c08eee3dc8d1e8d37e78e90d096a6b8cad01ff901d4fcb6a6cb4286f",
+      "characters": 370
+    }
+  }
+}
